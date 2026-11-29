@@ -31,7 +31,8 @@ int main(void){
         launcher_page=page;page_controls(win,1);
         assert(visible[BROWSE]==(page==PAGE_GAME) && visible[BACKUP]==(page==PAGE_GAME));
         assert(visible[CONTROLS]==(page==PAGE_CONTROLS) && visible[PLAY]);
-        for(int i=0;i<14;i++)assert(visible[SETTING+i]==(page==(i<12?PAGE_GRAPHICS:PAGE_AUDIO)));
+        for(int i=0;i<FIELD_COUNT;i++)assert(visible[SETTING+i]==(page==(graphics_field(i)?PAGE_GRAPHICS:PAGE_AUDIO)));
+        assert(visible[SETTING+FIELD_MESSAGES]==(page==PAGE_GRAPHICS));
         for(unsigned i=0;i<KEY_COUNT;i++)assert(visible[KEY_FIRST+i]==(page==PAGE_CONTROLS));
     }
     int wkey=-1;

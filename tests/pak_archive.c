@@ -36,6 +36,7 @@ int QueryPerformanceCounter(int64_t *n){*n=clock_tick;return 1;}
 const char *gpu_device_name(void){return "Test Vulkan device";}
 int gpu_ready(void){return 1;}
 unsigned audio_dropouts(void){return 7;}
+unsigned cart_extra_cpu_enabled(void){return 1;}
 int DrawTextW(H dc,W in,int len,Rect *r,D flags){
     unsigned i=0;do{overlay_line[i]=in[i];}while(in[i++]);return 1;
 }
@@ -54,8 +55,9 @@ static void controls_and_overlay(void){
     unsigned char v5[]={'G','F','X',5,1,1,0,0,12,2,2,2,1,2,2};
     FILE *f=fopen("Gauntlet-Graphics.cfg","wb");assert(f);fwrite(v5,1,sizeof v5,f);fclose(f);
     read_graphics();assert(prefs[9]==2 && prefs[10]==2 && prefs[18]==15 && stick_deadzone==15);
-    prefs[9]=4;prefs[18]=40;prefs[16]=0;save_graphics();prefs[9]=prefs[18]=prefs[16]=1;read_graphics();
-    assert(prefs[9]==4 && prefs[18]==40 && prefs[16]==0);
+    assert(prefs[11]==2 && prefs[19]==1);
+    prefs[11]=4;prefs[19]=2;prefs[9]=4;prefs[18]=40;prefs[16]=0;save_graphics();prefs[11]=prefs[19]=0;prefs[9]=prefs[18]=prefs[16]=1;read_graphics();
+    assert(prefs[9]==4 && prefs[18]==40 && prefs[16]==0 && prefs[11]==4 && prefs[19]==2);
     Rect screen={0,0,1920,1080};bitmap.w=3840;bitmap.h=-2160;
     for(unsigned i=0;i<65;i++){clock_tick+=20;picture_version++;draw_performance(0,screen);}
     /* A repeat paint has no new image and must not add a graph sample. */

@@ -26,7 +26,7 @@ static int write_archive(W path,const unsigned char *data,D disposition){
 static int make_backup(const unsigned char *data){
     static uint16_t dest[32768];
     uint16_t time[8],leaf[100],*p=leaf;
-    GetLocalTime(time);p=append_text(p,TXT("Gauntlet-Player1-"));
+    GetLocalTime(time);p=append_text(p,trace_pak_mode?TXT("Towerbound-Trace-Player1-"):TXT("Gauntlet-Player1-"));
     const unsigned parts[]={0,1,3,4,5,6,7};
     for(int i=0;i<7;i++){p=append_number(p,time[parts[i]]);*p++='-';}
     for(unsigned seq=0;seq<100;seq++){
@@ -40,9 +40,9 @@ static int make_backup(const unsigned char *data){
 static void pak_archive(H win,int restore){
     static uint16_t filename[32768],live[32768],tmp[32768],lockpath[32768];
     static unsigned char current[32768],replacement[32768];
-    if(!sibling_path(live,TXT("Gauntlet-Player1.mpk")) ||
-       !sibling_path(tmp,TXT("Gauntlet-Player1.restore.tmp")) ||
-       !sibling_path(lockpath,TXT("Gauntlet-Player1.lock")))return;
+    if(!sibling_path(live,current_pak_leaf()) ||
+       !sibling_path(tmp,trace_pak_mode?TXT("Towerbound-Trace-Player1.restore.tmp"):TXT("Gauntlet-Player1.restore.tmp")) ||
+       !sibling_path(lockpath,current_lock_leaf()))return;
     if(restore){
         static uint16_t folder[32768];sibling_path(folder,TXT(""));filename[0]=0;
         OpenFile dlg={.size=sizeof(dlg),.owner=win,.filter=TXT("Controller Pak backups\0*.mpk.bak;*.mpk\0\0"),
@@ -63,6 +63,6 @@ static void pak_archive(H win,int restore){
         if(!ok)DeleteFileW(tmp);
     }
     CloseHandle(lock);
-    MessageBoxW(win,ok?(restore?TXT("Controller Pak restored."):TXT("Dated .mpk.bak saved beside TowerboundRecomp.exe.")):
+    MessageBoxW(win,ok?(restore?TXT("Controller Pak restored."):TXT("Dated .mpk.bak saved beside the game.")):
         TXT("Could not complete the operation. Check the Pak size, free space and folder permissions."),TXT("Controller Pak"),ok?64:48);
 }

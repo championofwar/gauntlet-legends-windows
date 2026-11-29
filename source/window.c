@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
+#include "code_trace.h"
 
 typedef void *H;
 typedef uintptr_t WP;
@@ -93,7 +94,7 @@ static int capture_fault(void *exception_pointers){
 }
 static void session_header(void){
     uint16_t t[8]={0};GetLocalTime(t);
-    char msg[]="\r\n--- Towerbound static playtest 17 | 0000-00-00 00:00:00 ---\r\n";
+    char msg[]="\r\n--- Towerbound static playtest 19 | 0000-00-00 00:00:00 ---\r\n";
     const int indices[]={0,1,3,4,5,6};
     char *p=msg;while(*p!='|')p++;p+=2;
     for(int i=0;i<6;i++){
@@ -184,9 +185,10 @@ extern void cart_audio_priority(int,int);
 extern unsigned audio_target_ms(void);
 extern D GetTickCount(void),timeBeginPeriod(D),timeEndPeriod(D);
 #include "performance.inc"
+#include "code_trace.inc"
 static H live_window,game_window;
 static void toggle_live(H);
-static LP window_proc(H hwnd,D msg,WP key,LP param){
+static LP game_message(H hwnd,D msg,WP key,LP param){
     /* Key messages survive a tap between render ticks. Bit 30 marks a repeat. */
     if(msg==0xff || msg==0xfe)raw_pad_event(msg,key,param);
     if(msg==8)stop_motor();
@@ -197,7 +199,14 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
         }
         return 0;
     }
-    if(msg==0x100 && key==0x73){if(!(param&(1u<<30)))timing_marker();return 0;}
+    if(msg==0x100 && key==0x73){
+        if(!(param&(1u<<30))){
+            timing_marker();
+            if(trace_game_active){char line[80],*p=trace_time(line);p=metric(p," F4 scan=",cart_scan_id());trace_enqueue(line,p);}
+        }
+        return 0;
+    }
+    if(msg==0x100 && key==0x75){if(!(param&(1u<<30)))trace_start_probe(hwnd);return 0;}
     if(msg==0x100 && key==0x72 && !(param&(1u<<30))){prefs[15]^=1;save_graphics();InvalidateRect(hwnd,0,0);return 0;}
     if(msg==0x113 && !stopped){
         Rect client;GetClientRect(hwnd,&client);
@@ -207,7 +216,9 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
         if(prefs[8] && vh>screens[prefs[8]].height)vh=screens[prefs[8]].height;
         gpu_viewport(vw,vh);
         cart_aspect(prefs[8]?screens[prefs[8]].width:client.r,prefs[8]?screens[prefs[8]].height:client.b);
+        trace_stage_set(TRACE_INPUT);
         phase="controller";controller(hwnd);
+        trace_stage_set(TRACE_UI);
         phase="CPU and graphics";
         static int pumping;
         if(pumping)return 0;
@@ -220,6 +231,7 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
         unsigned refill_budget=queued>=0 && queued<96?32:18;
         int64_t cpu_begin=stage_clock();
         if(queued<(int)audio_target_ms()){
+            trace_stage_set(TRACE_GUEST);
             D initial_scan=cart_scan_id();
             for(int i=0;i<48;i++){
                 cart_audio_priority(audio_buffer_ms(),(int)audio_target_ms());
@@ -231,7 +243,8 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
             }
         }
         cpu_time+=stage_clock()-cpu_begin;
-        if(pak_dirty)pak_flush();
+        trace_stage_set(TRACE_UI);
+        if(pak_dirty){trace_stage_set(TRACE_PAK);pak_flush();trace_stage_set(TRACE_UI);}
         pumping=0;
         if(reason){
             stop_motor();stopped=1;char buf[60],*p=buf;hex_field(&p,"Runtime stop reason=",reason,8);startup_note(buf);game_state();
@@ -242,16 +255,20 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
             }
             MessageBoxW(hwnd,info,TXT("Gauntlet Legends"),16);
         }
+        trace_stage_set(TRACE_VIDEO);
         phase="video output";D previous=picture_version;int64_t gfx_begin=stage_clock();D frame=cart_picture(picture);
+        trace_stage_set(TRACE_UI);
         graphics_time+=stage_clock()-gfx_begin;observed_frame=frame;
         extern unsigned cart_bitmap_width(void),cart_bitmap_height(void);
         bitmap.w=cart_bitmap_width();bitmap.h=-(int)cart_bitmap_height();bitmap.imagesize=bitmap.w*(-bitmap.h)*4;
+        trace_probe_tick(hwnd);
         static D last_log;
         if(frame && (!last_log || frame-last_log>=300)){
             char line[]="Game frame 00000000 (hex)\r\n";
             for(int i=0;i<8;i++)line[11+i]="0123456789ABCDEF"[(frame>>(28-i*4))&15];
             startup_note(line);game_state();last_log=frame;
         }
+        trace_publish(queued);
         log_perf_sample();
         if(picture_version!=previous){
             InvalidateRect(hwnd,0,0);
@@ -281,6 +298,7 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
         int h=(w*aspect_h+aspect_w/2)/aspect_w;
         if(h>maxh){h=maxh;w=(h*aspect_w+aspect_h/2)/aspect_h;}
         int left=(r.r-w)/2,top=(r.b-h)/2;
+        trace_view=(Rect){left,top,left+w,top+h};
         Rect bars[4]={{0,0,r.r,top},{0,top+h,r.r,r.b},{0,top,left,top+h},{left+w,top,r.r,top+h}};
         for(int i=0;i<4;i++)if(bars[i].r>bars[i].l && bars[i].b>bars[i].t)FillRect(dc,&bars[i],GetStockObject(4));
         if(bitmap.w>w || -bitmap.h>h)SetStretchBltMode(dc,4);
@@ -294,13 +312,22 @@ static LP window_proc(H hwnd,D msg,WP key,LP param){
     if(msg==2){stop_motor();PostQuitMessage(0);return 0;}
     return DefWindowProcW(hwnd,msg,key,param);
 }
+static LP window_proc(H hwnd,D msg,WP key,LP param){
+    unsigned previous=trace_stage_enter(msg==15?TRACE_PAINT:TRACE_UI);
+    LP result=game_message(hwnd,msg,key,param);
+    trace_stage_set(previous);
+    return result;
+}
 #include "launcher.inc"
 #include "launcher_ui.inc"
 extern int SetProcessDPIAware(void);
-extern int raster_worker_start(void);
+extern unsigned raster_start_lanes(unsigned);
+extern H GetCurrentProcess(void);
+extern int GetProcessAffinityMask(H,uintptr_t*,uintptr_t*);
 extern void raster_worker_stop(void);
 extern unsigned GetEnvironmentVariableW(W,uint16_t*,unsigned);
 void start(void){
+    select_existing_pak();
     SetProcessDPIAware();
     open_log();
     extern int profile_runtime;
@@ -318,7 +345,7 @@ void start(void){
     W name=TXT("GauntletNativeStartup");H instance=GetModuleHandleW(0);
     Class wc={0};wc.style=3;wc.proc=window_proc;wc.instance=instance;wc.name=name;
     wc.cursor=LoadCursorW(0,(W)(uintptr_t)32512);wc.brush=GetStockObject(4);
-    H win=RegisterClassW(&wc)?CreateWindowExW(0,name,TXT("Towerbound | Static Recomp Playtest 17"),0xcf0000,
+    H win=RegisterClassW(&wc)?CreateWindowExW(0,name,TXT("Towerbound | Playtest 19"),0xcf0000,
         (int)0x80000000,0,1056,812,0,0,instance,0):0;
     if(!win){startup_note("Window creation failed\r\n");MessageBoxW(0,TXT("Could not create the game window."),name,16);ExitProcess(5);return;}
 
@@ -329,9 +356,23 @@ void start(void){
     startup_note("Game window ready\r\n");
     uint16_t mode[8]={0};
     GetEnvironmentVariableW(TXT("TOWERBOUND_RASTER_THREADS"),mode,8);
-    int worker=mode[0]!='1' && raster_worker_start();
-    startup_note(worker?"CPU renderer: two threads available\r\n":"CPU renderer: single thread\r\n");
+    uintptr_t allowed=0,system_mask=0;
+    unsigned limit=2;
+    if(GetProcessAffinityMask(GetCurrentProcess(),&allowed,&system_mask)){
+        limit=0;
+        while(allowed && limit<4){allowed&=allowed-1;limit++;}
+    }
+    if(mode[0]=='1')limit=1;
+    if(mode[0]=='2' && limit>2)limit=2;
+    unsigned lanes=raster_start_lanes(limit);
+    startup_note(lanes==4?"CPU renderer: up to four raster threads\r\n":
+                 lanes==2?"CPU renderer: up to two raster threads\r\n":"CPU renderer: one raster thread\r\n");
     register_pads(win);ShowWindow(win,1);UpdateWindow(win);Msg m;
+    if(!trace_start(win)){
+        startup_note("Code sampler unavailable\r\n");
+        MessageBoxW(win,TXT("Could not start the code sampler. Check that the playtest folder is writable."),
+                    TXT("Towerbound code trace"),48);
+    }
     extern int PeekMessageW(Msg*,H,D,D,D);
     extern D MsgWaitForMultipleObjectsEx(D,const H*,D,D,D);
     int quit=0;int64_t quantum=stage_frequency()*3/1000,last_tick=stage_clock()-quantum;
@@ -350,8 +391,11 @@ void start(void){
         }
         int64_t left=quantum-(stage_clock()-last_tick);
         D wait_ms=left>0?(D)((left*1000+stage_frequency()-1)/stage_frequency()):0;
+        trace_stage_set(TRACE_WAIT);
         MsgWaitForMultipleObjectsEx(0,0,wait_ms,0x4ff,4);
+        trace_stage_set(TRACE_UI);
     }
+    trace_stop();
     for(int i=0;i<4;i++)if(fonts[i])DeleteObject(fonts[i]);
     if(!fine_timer)timeEndPeriod(1);
     pak_flush();if(pak_ready)CloseHandle(pak_lock);

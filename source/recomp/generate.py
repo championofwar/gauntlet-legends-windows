@@ -129,48 +129,7 @@ def generate(rom_path, recompiler):
             slot=(slot+1) & (slots-1)
         by_signature[slot]=op_id
     lookup.append(f'static const uint16_t copied_ops[{slots}]={{\n'+rows(by_signature)+'\n};')
-    lookup.append('''
-U native_steps, copied_steps, tower_steps, missing_steps;
-static int static_execute(U at, U word){
-    U addr=at;
-    if ((at & 0xffe00000u) == 0x80000000u) addr=0xe0000000u | (at & 0x1fffffu);
-    /* The guest can rewrite code or remap a virtual address. Match both the
-       address and the fetched word before reusing a compiled operation. */
-    static struct CachedOp { U addr, word; const NativeOp *op; unsigned copied; } cache[4096];
-    struct CachedOp *entry=&cache[(addr>>2)&4095];
-    if(entry->addr==addr && entry->word==word && entry->op){
-        const NativeOp *hit=entry->op;
-        copied_steps+=entry->copied;
-        hit->run(at);
-        native_steps++;
-        if(addr>=0xe0860000u && addr<0xe0870000u)tower_steps++;
-        return 1;
-    }
-    unsigned copied=0;
-    const uint16_t *page=native_page(addr);
-    unsigned id=page ? page[(addr>>2)&1023] : 0;
-    U signature=(word^0xa7c59463u)*0x9e3779b1u;
-    const NativeOp *op=&groups[id/512][id%512];
-    if (!id || op->signature!=signature){
-        const U mask=sizeof(copied_ops)/sizeof(*copied_ops)-1;
-        U slot=(signature^(signature>>16)) & mask;
-        for(;;){
-            id=copied_ops[slot];
-            if(!id) return 0;
-            op=&groups[id/512][id%512];
-            if(op->signature==signature) break;
-            slot=(slot+1)&mask;
-        }
-        copied_steps++;
-        copied=1;
-    }
-    *entry=(struct CachedOp){addr,word,op,copied};
-    op->run(at);
-    native_steps++;
-    if (addr>=0xe0860000u && addr<0xe0870000u) tower_steps++;
-    return 1;
-}
-''')
+    lookup.append('#include "native_dispatch.inc"')
     (HERE.parent/'static_lookup.inc').write_text('\n'.join(lookup))
     print(f'{len(words)} mapped instruction slots, {len(unique)} unique native translations, '
           f'{len(simple)} scalar translations adapted from N64Recomp.')

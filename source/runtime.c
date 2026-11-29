@@ -1,4 +1,5 @@
 #include "cpu_state.h"
+#include "code_trace.h"
 typedef uint8_t B;
 static B ram[0x800000];
 static const B *cart;
@@ -22,10 +23,7 @@ U fcsr;static U pif_control,mi_mask;
 
 static U be32(const B*p){return (U)p[0]<<24|(U)p[1]<<16|(U)p[2]<<8|p[3];}
 PageEntry pages[128];
-static __attribute__((always_inline)) inline U translate_address(U addr){
-    if(addr>=0x80000000 && addr<0xc0000000)return addr&0x1fffffff;
-    U page=addr>>12,slot=page&127;
-    if(pages[slot].tag==page+1)return pages[slot].base|(addr&4095);
+static __attribute__((noinline)) U resolve_page(U addr,U page,U slot){
     for(unsigned i=0;i<32;i++){
         U mask=tlb[i].mask|0x1fff,half=(mask+1)/2;
         if((addr&~mask)!=(tlb[i].hi&~mask))continue;
@@ -36,6 +34,12 @@ static __attribute__((always_inline)) inline U translate_address(U addr){
         }
     }
     return ~0u;
+}
+static __attribute__((always_inline)) inline U translate_address(U addr){
+    if(addr>=0x80000000 && addr<0xc0000000)return addr&0x1fffffff;
+    U page=addr>>12,slot=page&127;
+    if(pages[slot].tag==page+1)return pages[slot].base|(addr&4095);
+    return resolve_page(addr,page,slot);
 }
 U physical(U addr){return translate_address(addr);}
 #include "pak.inc"
@@ -49,9 +53,11 @@ static int64_t profile_clock(void){
 }
 #include "display.inc"
 static int timed_draw_list(U address){
+    unsigned previous=trace_stage_enter(TRACE_DISPLAY_LIST);
     int64_t begin=profile_clock();
     int result=draw_list(address);
     display_ticks+=profile_clock()-begin;
+    trace_stage_set(previous);
     return result;
 }
 extern int native_audio_task(B*, const B*);
@@ -60,7 +66,9 @@ extern void gauntlet_audio(B*,U,U);
 extern void audio_submit(const B*,U,U);
 static void start_audio_dma(void){
     AudioDMA q=ai_queue[0];
+    unsigned previous=trace_stage_enter(TRACE_AUDIO_OUT);
     audio_submit(ram+q.address,q.bytes,q.rate);
+    trace_stage_set(previous);
     ai_end=instructions+q.duration;
 }
 static void queue_audio(U bytes){
@@ -72,6 +80,7 @@ static void queue_audio(U bytes){
     ai_queue[ai_count++]=(AudioDMA){address,bytes,duration?duration:1,rate};
     if(ai_count==1)start_audio_dma();
 }
+static __attribute__((noinline)) U device_access(U addr,U p,unsigned size,U value,int write);
 U access_bus(U addr,unsigned size,U value,int write){
     U p=physical(addr);
     if(addr&(size-1)){status=ALIGNMENT;stop_address=addr;return 0;}
@@ -96,6 +105,9 @@ U access_bus(U addr,unsigned size,U value,int write){
         }
         return 0;
     }
+    return device_access(addr,p,size,value,write);
+}
+static __attribute__((noinline)) U device_access(U addr,U p,unsigned size,U value,int write){
     if(write && p>=0x10000000 && p<0x11000000)return 0; /* cartridge ROM is read-only */
     if(p>=0x10000000 && p<=0x11000000-size && !write){
         U v=0;for(unsigned j=0;j<size;j++)v=(v<<8)|cart[p-0x10000000+j];return v;
@@ -125,16 +137,18 @@ U access_bus(U addr,unsigned size,U value,int write){
                 if(value&4)sp_status&=~2u;if(value&8)mi_pending&=~1u;if(value&16)mi_pending|=1;
                 for(int j=0;j<10;j++){if(value&(32u<<(2*j)))sp_status&=~(32u<<j);if(value&(64u<<(2*j)))sp_status|=32u<<j;}
                 if(!(sp_status&1)){if(be32(sp_mem+0xfc0)==1 && timed_draw_list(be32(sp_mem+0xff0))){if(suspended)return 0;sp_status|=0x203;if(sp_status&64)mi_pending|=1;dp_end=instructions+2048;}else if(be32(sp_mem+0xfc0)==2){/* The USA resident MusyX microcode is linked at physical 0xA4CA0. */
+        unsigned previous=trace_stage_enter(TRACE_RSP_AUDIO);
         if(be32(sp_mem+0xfd0)==0xa4ca0){
             int64_t begin=profile_clock();
             int success=native_audio_task(ram,sp_mem+0xfc0);
             audio_task_ticks+=profile_clock()-begin;
-            if(!success){status=BUS;stop_address=sp_dram;return 0;}
+            if(!success){trace_stage_set(previous);status=BUS;stop_address=sp_dram;return 0;}
             native_audio_tasks++;
         }else{
             gauntlet_audio(ram,be32(sp_mem+0xff0),be32(sp_mem+0xff4));
             legacy_audio_tasks++;
         }
+        trace_stage_set(previous);
         sp_status|=0x203;if(sp_status&64)mi_pending|=1;}else{status=BUS;stop_address=addr;}}
             }
             return sp_status;
@@ -214,7 +228,9 @@ static B scanout[VIDEO_PIXELS*2];
 static U scan_rgb[65536];
 static U scan_id;
 U cart_scan_id(void){return scan_id;}
-U displayed_origins;
+U displayed_origins,guest_origin_changes;
+#include "interaction_trace.inc"
+#include "dungeon_platform.inc"
 /* The gameplay HUD has three repeated panel dividers at a 104-pixel pitch.
    Match their bevel on the captured image so menus and cutscenes keep their bars. */
 static int has_bottom_panels(void){
@@ -253,6 +269,14 @@ static void video_retrace(void){
     }
     if(vi[2]!=416 || base>sizeof(ram)-sizeof(scanout))return;
     if(suspended && (active_colour(base) || (buffer<=base && base-buffer<416*4)))return;
+    if(depth==1 || (depth==3 && base>sizeof(ram)-4*VIDEO_PIXELS))return;
+    join_dungeon_lifts();
+    trace_level_table(scan_id);
+    static U previous_guest_origin=~0u;
+    if(base!=previous_guest_origin){
+        guest_origin_changes++;
+        previous_guest_origin=base;
+    }
     static int held_previous_retrace;
     if(scan_id && audio_pressure && !held_previous_retrace){
         held_previous_retrace=1;
@@ -298,6 +322,7 @@ static void video_retrace(void){
         }
     }
     scan_id++;
+    trace_native_region();
 }
 #include "static_lookup.inc"
 static U music_percent=100,effects_percent=100;
@@ -313,7 +338,7 @@ static inline void execute_guest_instruction(void){
     if((cp0[12]&7)==1 && (cp0[12]&cp0[13]&0xff00) && !delay_slot){
         reservation=~0u;exception(0,0);
     }
-    U at=pc,p=translate_address(at);stop_pc=at;
+    U at=pc,p=translate_address(at);__atomic_store_n(&stop_pc,at,__ATOMIC_RELAXED);
     if(p>sizeof(ram)-4 || (at&3)){status=BUS;stop_address=at;return;}
     U w=be32(ram+p);stop_word=w;
     if(p==0x2850 && !entered){
@@ -353,7 +378,10 @@ static void step(void){
     if(!(instructions%2048)){
         line+=2;
         if(line>=(vi[6]?vi[6]:525))line=0;
-        if((line>>1)==(vi[3]>>1)){video_retrace();mi_pending|=8;}
+        if((line>>1)==(vi[3]>>1)){
+            unsigned previous=trace_stage_enter(TRACE_SCANOUT);
+            video_retrace();trace_stage_set(previous);mi_pending|=8;
+        }
     }
 #ifdef AUTO_PLAY
     pad_buttons=(frames>230 && frames%60<8)?(frames%120<8?0x1000:0x8000):0;
@@ -403,7 +431,8 @@ static U writeback_steps(U budget){
     if(loops>remaining)loops=remaining;
     if(!loops)return 0;
     reg[8]=sx(cursor+16*loops);reg[1]=1;
-    stop_pc=pc+12;stop_word=0x25080010u;native_steps+=4*loops;
+    __atomic_store_n(&stop_pc,pc+12,__ATOMIC_RELAXED);
+    stop_word=0x25080010u;native_steps+=4*loops;
     return 4*loops;
 }
 int cart_slice(U budget){
@@ -513,6 +542,7 @@ static void present_fast(U *dest){
     }
 }
 U picture_version;
+extern U gpu_trace_returned_scan;
 static U original_picture(U *dest){
     static U previous;
     if(scan_id!=previous){
@@ -520,15 +550,15 @@ static U original_picture(U *dest){
             if(!captured_fast && gpu_ready()){
                 int result=gpu_draw(capture_width,captured_output,captured_aa,captured_smooth,enhanced,screen_owner,dest);
                 if(result>=0){
-                    if(result>0){picture_scale=(unsigned)result;picture_version++;}
+                    if(result>0){picture_scale=(unsigned)result;picture_version++;trace_presented_scan=gpu_trace_returned_scan;}
                     else if(published_width!=capture_width || picture_scale!=captured_output || picture_scale==1){
                         for(U i=0;i<(U)capture_width*220;i++)dest[i]=enhanced[i];
-                        picture_scale=1;picture_version++;
+                        picture_scale=1;picture_version++;trace_presented_scan=scan_id;
                     }
                     published_width=capture_width;previous=scan_id;return scan_id;
                 }
             }
-            picture_version++;picture_scale=captured_output;
+            picture_version++;picture_scale=captured_output;trace_presented_scan=scan_id;
             if(captured_output>1){
                 fast_scale=1;present_fast(dest);
             }else{
@@ -537,7 +567,7 @@ static U original_picture(U *dest){
             }
             published_width=capture_width;previous=scan_id;return scan_id;
         }
-        picture_version++;picture_scale=1;
+        picture_version++;picture_scale=1;trace_presented_scan=scan_id;
         if(capture_width!=416){for(int i=0;i<capture_width*220;i++)dest[i]=enhanced[i];}
         else for(U i=0;i<VIDEO_PIXELS;i++)dest[i]=scan_rgb[scanout[2*i]*256+scanout[2*i+1]];
         published_width=capture_width;previous=scan_id;
@@ -551,21 +581,64 @@ U cart_bitmap_height(void){return bitmap_h;}
 static U presented_w=416,presented_h=220;
 U cart_output_width(void){return presented_w;}
 U cart_output_height(void){return presented_h;}
+/* Enlarge player one's panel and keep the other three slots within the frame
+   when the full four-panel strip is wider than the available aspect ratio. */
+static U hud_native_pixel(int x,int y){
+    U i=2*(y*416+x);
+    return scan_rgb[scanout[i]*256+scanout[i+1]];
+}
+static U hud_weight(float fraction){
+    float w=(fraction-0.18f)/0.64f;
+    return w<=0?0:w>=1?256:(U)(w*256+.5f);
+}
+static U hud_mix(U a,U b,U w){
+    U rb=(((a&0xff00ff)*(256-w)+(b&0xff00ff)*w)>>8)&0xff00ff;
+    U g=(((a&0xff00)*(256-w)+(b&0xff00)*w)>>8)&0xff00;
+    return rb|g;
+}
+static U enlarged_hud_pixel(float x,float y,int strip_w,int first_w,int height){
+    int first=x<first_w;
+    float sx=first?x*(104.f/first_w):104.f+(x-first_w)*(312.f/(strip_w-first_w));
+    float sy=170.f+y*(50.f/height);
+    int column=(int)sx/104;
+    if(column>3)column=3;
+    int left=104*column,right=left+103;
+    sx-=.5f;sy-=.5f;
+    if(sx<left)sx=(float)left;
+    if(sx>right)sx=(float)right;
+    if(sy<170)sy=170;
+    if(sy>219)sy=219;
+    int x0=(int)sx,y0=(int)sy,x1=x0<right?x0+1:x0,y1=y0<219?y0+1:y0;
+    U wx=hud_weight(sx-x0),wy=hud_weight(sy-y0);
+    U upper=hud_mix(hud_native_pixel(x0,y0),hud_native_pixel(x1,y0),wx);
+    U lower=hud_mix(hud_native_pixel(x0,y1),hud_native_pixel(x1,y1),wx);
+    return hud_mix(upper,lower,wy);
+}
 static void style_native(U *dest,U w,U h){
     const int custom_hud=hd_screen_hud && (hd_hud_size!=100 || hd_hud_anchor!=1);
     int panel_w=416*hd_hud_size/100, panel_h=50*hd_hud_size/100;
+    int enlarged=hd_screen_hud && hd_hud_size>100,first_w=104*hd_hud_size/100;
+    if(enlarged && panel_w>capture_width)panel_w=capture_width;
     int left=(capture_width-panel_w)*hd_hud_anchor/2,top=220-panel_h;
     int tone=hd_brightness!=100 || hd_gamma!=100;
     if(!tone && !custom_hud)return;
     for(U y=0;y<h;y++){
         int py=y*220/h;
+        if(!tone && py<170 && py<top)continue;
         for(U x=0;x<w;x++){
             U c=dest[y*w+x];
             if(custom_hud && (py>=170 || py>=top)){
                 int px=x*capture_width/w;
                 if(px>=left && px<left+panel_w && py>=top){
-                    int sx=(px-left)*416/panel_w,sy=170+(py-top)*50/panel_h;
-                    int i=(sy*416+sx)*2;c=scan_rgb[scanout[i]*256+scanout[i+1]];
+                    if(enlarged){
+                        float ux=(x+.5f)*capture_width/w-left,uy=(y+.5f)*220/h-top;
+                        if(ux<0)ux=0;
+                        if(uy<0)uy=0;
+                        c=enlarged_hud_pixel(ux,uy,panel_w,first_w,panel_h);
+                    }else{
+                        int sx=(px-left)*416/panel_w,sy=170+(py-top)*50/panel_h;
+                        c=hud_native_pixel(sx,sy);
+                    }
                 }else if(py>=170)c=hud_trim(px,py-170);
             }
             if(tone)c=hd_tone[(c>>16)&255]<<16|hd_tone[(c>>8)&255]<<8|hd_tone[c&255];
@@ -588,13 +661,13 @@ U cart_picture(U *dest){
         int result=scan_id==submitted_scan?gpu_collect(1,w,hd_height,dest):gpu_frame(capture_width,1,captured_aa,0,enhanced,screen_owner,dest,w,hd_height,
                              hd_aniso,hud,hd_triangles,&hd_palettes[0][0],ram,hd_tone);
         if(before!=gpu_submissions)submitted_scan=scan_id;
-        if(result>0){extern U gpu_read_width(void),gpu_read_height(void);
+        if(result>0){extern U gpu_read_width(void),gpu_read_height(void);trace_presented_scan=gpu_trace_returned_scan;
             bitmap_w=gpu_read_width();bitmap_h=gpu_read_height();picture_version++;published_width=capture_width;presented_w=w;presented_h=hd_height;picture_scale=1;return scan_id;}
         if(!fresh)return scan_id;
         if(result==0 && presented_h==hd_height && presented_w==w)return scan_id;
         if(result==0){
             for(int i=0;i<capture_width*220;i++)dest[i]=enhanced[i];
-            presented_w=published_width=capture_width;presented_h=220;picture_scale=1;
+            presented_w=published_width=capture_width;presented_h=220;picture_scale=1;trace_presented_scan=scan_id;
             bitmap_w=presented_w;bitmap_h=presented_h;picture_version++;style_native(dest,presented_w,presented_h);return scan_id;
         }
     }

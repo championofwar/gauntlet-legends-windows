@@ -75,6 +75,9 @@ static U family,submittedWidth,submittedScale,submittedHeight;
 static int usable,pending;
 U gpu_submissions,gpu_deferred,gpu_texture_bytes;
 static U viewW,viewH,returnedW,returnedH,submittedReadW,submittedReadH;
+extern U cart_scan_id(void);
+static U trace_submitted_scan;
+U gpu_trace_returned_scan;
 void gpu_viewport(U w,U h){viewW=w;viewH=h;}
 U gpu_read_width(void){return returnedW;}
 U gpu_read_height(void){return returnedH;}
@@ -216,6 +219,7 @@ int gpu_collect(U scale,U renderW,U renderH,U *dest){
         if(submittedScale==scale && submittedWidth==renderW && submittedHeight==renderH){
             copybytes(dest,mapping->output,submittedReadW*submittedReadH*4);
             returnedW=submittedReadW;returnedH=submittedReadH;presented=scale;
+            gpu_trace_returned_scan=trace_submitted_scan;
         }
         pending=0;
     }
@@ -323,6 +327,7 @@ int gpu_frame(U width,U scale,U aa,U smooth,const U *colour,const uint16_t *owne
     if(EndCommandBuffer(cmd))return disable();
     Submit sub={.type=4,.count=1,.cmd=&cmd};
     if(QueueSubmit(queue,1,&sub,fence))return disable();
+    trace_submitted_scan=cart_scan_id();
     submittedWidth=renderW;submittedHeight=renderH;submittedScale=scale;pending=1;gpu_submissions++;
     return presented;
 }

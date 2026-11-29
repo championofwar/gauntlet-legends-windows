@@ -24,9 +24,9 @@ if libc.mmap(base,length,7,0x100022,-1,0)!=base:
     raise OSError(C.get_errno(),'Cannot map PE at its preferred address')
 data = pe.get_memory_mapped_image(max_virtual_address=length)
 C.memmove(base,data,len(data))
-adapters = {'waveOutOpen':'audio_open', 'waveOutWrite':'audio_write','GetForegroundWindow':'foreground',
+adapters = {'QueryPerformanceCounter':'host_counter','QueryPerformanceFrequency':'host_frequency','waveOutOpen':'audio_open', 'waveOutWrite':'audio_write','GetForegroundWindow':'foreground',
             'XInputGetState':'get_pad'}
-if '--two-threads' in sys.argv:
+if '--two-threads' in sys.argv or '--four-threads' in sys.argv:
     adapters.update(CreateThread='thread_create',CreateEventW='event_create',SetEvent='event_set',
                     WaitForSingleObject='handle_wait',CloseHandle='handle_close')
 zero = {'waveOutPrepareHeader','waveOutUnprepareHeader','waveOutPause','waveOutRestart','waveOutClose',
@@ -58,7 +58,8 @@ native = 'native_steps' in symbols
 if native:call('read_controls')
 call('cart_start',symbols['rom'])
 
-if '--two-threads' in sys.argv:
+if '--two-threads' in sys.argv or '--four-threads' in sys.argv:
     import atexit
-    assert call('raster_worker_start')==1
+    if '--four-threads' in sys.argv:assert call('raster_start_lanes',4)==4
+    else:assert call('raster_worker_start')==1
     atexit.register(call,'raster_worker_stop')

@@ -1,3 +1,25 @@
+Playtest 19, Windows x64
+
+A replay of the USA Castle Dungeon display list captured a three-line scroll at 175 by 49 native pixels. The new 125% and 150% settings produced parchment rectangles of 219 by 61 and 263 by 74. The native renderer used the original font with filtered intensity samples when enlarged. The four HUD slots passed width and clipping checks at 4:3 and widescreen. The simulated Windows launcher and F1 window both selected, applied and saved the two settings. The packaged shader passed Vulkan 1.0 SPIR-V validation. Physical Windows display, GPU performance and controller feel need a hardware playtest.
+
+The approach to the Dungeon of Torment switch has a 22/32-unit gap between the original collision footprints. Four vertices on the pedestal's facing edge were extended to meet the approach lift. The Playtest 18 replay stopped at the join. With the same controller input and room state, the release crossed onto the lowered pedestal and registered the pressure plate after 60 scans at both Original 4:3 and widescreen with 1440p selected. The raised pedestal stayed inaccessible from the lowered lift. The Castle bridge hold-and-release regression and the eleven Tower-to-Mountain Valley frame checkpoints passed.
+
+Historical verification
+
+Playtest 18 Platform Trace
+
+The diagnostic executable matched the regular Playtest 18 route at 11 checkpoints from the Tower into Mountain Valley. An F6 replay of the second Castle portal recorded signed player position, live switch height, stick movement and the switch changing state during an approach. Synthetic tests covered stacked switches, a delayed frame, unmapped positions and idle tracing. The tests used simulated Win32 devices. The blocked approach from the player report has not been reproduced.
+
+Playtest 18, Windows x64
+
+The public Playtest 17 source plus the cumulative Bridge Fix source changes rebuilt to the exact Bridge Fix executable. The Playtest 18 release then matched that executable at all 11 route checkpoints from the Tower through entry into Mountain Valley. Both submitted 8,813 audio buffers, including 6,932 with non-silent samples, and completed 4,607 native audio tasks with zero missing translations on this route.
+
+In a separate Castle replay at the 1440p world setting, the sampled strip of bridge showed wood at 0 of 120 positions with both switches red, 120 of 120 while either switch was held, and 0 of 120 after release. The renderer also passed 160 fade and depth checks and 36 two-tile alpha cases. The one-time fire barrier opening still needs an in-game comparison.
+
+Startup checks used the release executable's Windows entry point with simulated Win32 devices. They exercised a first-run ROM selection, remembered ROM selection on relaunch, the three built-in controller diagrams and launcher banner, a fresh Controller Pak, and loading an existing Bridge Fix Pak with both Pak files present. Graphics driver behavior and actual speaker output need a Windows hardware playtest.
+
+Earlier playtests
+
 Playtest 17 matched the 11 Mountain Valley checkpoints listed below in the automated route test.
 
 Playtest 14: fixed explicit first-cycle two-tile mixing where the second cycle consumes the combined result without sampling another tile. In HD, the affected surface uses its composited native pixels. The Windows binary passed 36 synthetic rectangle and triangle colour/alpha checks with two distinct tiles, including descriptor wraparound. The previous build failed the partial-opacity case. Tower and Mountain Valley tests use simulated Win32 hardware. The one-time World 2 gate opening remains unverified.

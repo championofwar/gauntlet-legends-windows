@@ -17,14 +17,23 @@ static void pixel(int x,int y,U color){
 }
 static unsigned held_count;
 static int audio_pressure;
+unsigned video_hold_enter_ms,video_hold_resume_ms;
+extern unsigned audio_video_reserve_ms(void);
 static int limit_bonus_cpu;
 void cart_audio_priority(int remaining,int target){
     /* Hysteresis lets a short queue recover before restoring full boost. */
     if(remaining<0 || remaining>=96)limit_bonus_cpu=0;
     else if(remaining<56)limit_bonus_cpu=1;
-    int low=target-32;
+    int low=target-32,high=target-12;
     if(low>112)low=112;
-    if(remaining<0 || remaining>=target-12)audio_pressure=0;
+    unsigned reserve=audio_video_reserve_ms();
+    if(reserve){
+        if(low>(int)reserve)low=(int)reserve;
+        if(high>(int)reserve+16)high=(int)reserve+16;
+    }
+    video_hold_enter_ms=(unsigned)low;
+    video_hold_resume_ms=(unsigned)high;
+    if(remaining<0 || remaining>=high)audio_pressure=0;
     else if(remaining<low)audio_pressure=1;
 }
 unsigned cart_held_frames(void){return held_count;}
@@ -37,7 +46,7 @@ static int active_colour(U base){
 static U suspended,stack[32],list_depth,fill;
 static int draw_list(U p){
     if(!suspended){
-        list_depth=0;active_count=0;
+        list_depth=0;active_count=0;scroll_layout.percent=text_layout.percent=0;
     }
     suspended=0;
     for(U i=0;i<100000 && p<=sizeof(ram)-8;i++){
@@ -53,6 +62,7 @@ static int draw_list(U p){
                 !draw_target_overlap(light_address,16) && !draw_target_overlap(ambient_address,16);
             if(!vertex_safe)flush_rows();
         }
+        if(op==0xe4)rect_pc=p-8;
         graphics_cmd(a,b);
         if(op==0xdb && (a>>16&255)==6)seg[(a>>2)&15]=b;
         if(op==0xde){if(!(a&0x10000)){if(list_depth==32)return 0;stack[list_depth++]=p;}U target=address(b);if(target==p-8){suspended=target;return 2;}p=target;}

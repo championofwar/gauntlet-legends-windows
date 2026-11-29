@@ -3,81 +3,100 @@ extern void *CreateEventW(void*,int,int,const uint16_t*);
 extern void *CreateThread(void*,uintptr_t,unsigned (*)(void*),void*,unsigned,unsigned*);
 extern int SetEvent(void*),CloseHandle(void*);
 extern unsigned WaitForSingleObject(void*,unsigned);
-static void *worker_ready,*worker_finished,*worker_thread;
-enum { BATCH_LIMIT=32 };
+enum { BATCH_LIMIT=32, MAX_WORKERS=3 };
+typedef struct {
+    void *ready,*finished,*thread;
+    unsigned state,done,lane,lanes;
+} __attribute__((aligned(64))) RasterWorker;
+static RasterWorker workers[MAX_WORKERS];
+static unsigned worker_count;
 static RasterRows row_batch[BATCH_LIMIT];
 static U batch_count,batch_pixels;
-U split_batches;
-static void run_batch(int parity,int step){
+U split_batches,wide_batches,split_triangles;
+
+static void run_batch(unsigned lane,unsigned lanes){
     for(U i=0;i<batch_count;i++){
         const RasterRows *job=&row_batch[i];
-        int first=job->y0+(step==2 && (job->y0&1)!=parity);
-        raster_rows(job,first,job->y1,step);
+        /* All workers use absolute screen rows, even when triangles overlap. */
+        int first=job->y0+((lane-(unsigned)job->y0)&(lanes-1));
+        raster_rows(job,first,job->y1,(int)lanes);
     }
 }
 enum { PARKED, POLLING, DRAW, DRAWING, EXIT };
-static unsigned worker_state,job_done;
-unsigned split_triangles;
 
-static int dispatch_rows(void){
-    __atomic_store_n(&job_done,0,__ATOMIC_RELAXED);
-    if(__atomic_exchange_n(&worker_state,DRAW,__ATOMIC_ACQ_REL)!=PARKED)return 1;
-    if(SetEvent(worker_ready))return 1;
+static int dispatch_rows(RasterWorker *worker,unsigned lanes){
+    worker->lanes=lanes;
+    __atomic_store_n(&worker->done,0,__ATOMIC_RELAXED);
+    if(__atomic_exchange_n(&worker->state,DRAW,__ATOMIC_ACQ_REL)!=PARKED)return 1;
+    if(SetEvent(worker->ready))return 1;
     unsigned expected=DRAW;
-    return !__atomic_compare_exchange_n(&worker_state,&expected,PARKED,0,
+    return !__atomic_compare_exchange_n(&worker->state,&expected,PARKED,0,
                                         __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
 }
-static void wait_for_rows(void){
+static void wait_for_rows(RasterWorker *worker){
     for(int i=0;i<256;i++){
-        if(__atomic_load_n(&job_done,__ATOMIC_ACQUIRE))return;
+        if(__atomic_load_n(&worker->done,__ATOMIC_ACQUIRE))return;
         __builtin_ia32_pause();
     }
-    while(!__atomic_load_n(&job_done,__ATOMIC_ACQUIRE))
-        WaitForSingleObject(worker_finished,0xffffffffu);
+    while(!__atomic_load_n(&worker->done,__ATOMIC_ACQUIRE))
+        WaitForSingleObject(worker->finished,0xffffffffu);
 }
-static unsigned raster_worker(void *unused){
-    (void)unused;
+static unsigned raster_worker(void *arg){
+    RasterWorker *worker=arg;
     for(;;){
-        unsigned state=__atomic_load_n(&worker_state,__ATOMIC_ACQUIRE);
+        unsigned state=__atomic_load_n(&worker->state,__ATOMIC_ACQUIRE);
         if(state==EXIT)break;
-        if(state==DRAW && __atomic_compare_exchange_n(&worker_state,&state,DRAWING,0,
+        if(state==DRAW && __atomic_compare_exchange_n(&worker->state,&state,DRAWING,0,
                                                       __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
-            run_batch(1,2);
-            __atomic_store_n(&worker_state,POLLING,__ATOMIC_RELEASE);
-            __atomic_store_n(&job_done,1,__ATOMIC_RELEASE);
-            SetEvent(worker_finished);
+            run_batch(worker->lane,worker->lanes);
+            __atomic_store_n(&worker->state,POLLING,__ATOMIC_RELEASE);
+            __atomic_store_n(&worker->done,1,__ATOMIC_RELEASE);
+            SetEvent(worker->finished);
         }
-        /* Hand off nearby triangles cheaply, then sleep between frames. */
-        for(int i=0;i<512 && __atomic_load_n(&worker_state,__ATOMIC_ACQUIRE)==POLLING;i++)
+        for(int i=0;i<512 && __atomic_load_n(&worker->state,__ATOMIC_ACQUIRE)==POLLING;i++)
             __builtin_ia32_pause();
         unsigned expected=POLLING;
-        __atomic_compare_exchange_n(&worker_state,&expected,PARKED,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
-        if(__atomic_load_n(&worker_state,__ATOMIC_ACQUIRE)==PARKED)
-            WaitForSingleObject(worker_ready,0xffffffffu);
+        __atomic_compare_exchange_n(&worker->state,&expected,PARKED,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        if(__atomic_load_n(&worker->state,__ATOMIC_ACQUIRE)==PARKED)
+            WaitForSingleObject(worker->ready,0xffffffffu);
     }
     return 0;
 }
-void raster_worker_stop(void){
-    if(worker_thread){
-        if(__atomic_exchange_n(&worker_state,EXIT,__ATOMIC_ACQ_REL)==PARKED)
-            SetEvent(worker_ready);
-        WaitForSingleObject(worker_thread,0xffffffffu);
-        CloseHandle(worker_thread);
-        worker_thread=0;
+static void stop_worker(RasterWorker *worker){
+    if(worker->thread){
+        if(__atomic_exchange_n(&worker->state,EXIT,__ATOMIC_ACQ_REL)==PARKED)
+            SetEvent(worker->ready);
+        WaitForSingleObject(worker->thread,0xffffffffu);
+        CloseHandle(worker->thread);
     }
-    if(worker_ready)CloseHandle(worker_ready);
-    if(worker_finished)CloseHandle(worker_finished);
-    worker_ready=worker_finished=0;
+    if(worker->ready)CloseHandle(worker->ready);
+    if(worker->finished)CloseHandle(worker->finished);
+    *worker=(RasterWorker){0};
 }
-int raster_worker_start(void){
-    if(worker_thread)return 1;
-    worker_state=PARKED;
-    worker_ready=CreateEventW(0,0,0,0);
-    worker_finished=CreateEventW(0,0,0,0);
-    if(worker_ready && worker_finished)worker_thread=CreateThread(0,0,raster_worker,0,0,0);
-    if(!worker_thread)raster_worker_stop();
-    return worker_thread!=0;
+void raster_worker_stop(void){
+    while(worker_count)stop_worker(&workers[--worker_count]);
 }
+unsigned raster_start_lanes(unsigned limit){
+    if(worker_count)return worker_count+1;
+    unsigned target=limit>=4?4:limit>=2?2:1;
+    while(worker_count+1<target){
+        RasterWorker *worker=&workers[worker_count];
+        worker->lane=worker_count+1;
+        worker->ready=CreateEventW(0,0,0,0);
+        worker->finished=CreateEventW(0,0,0,0);
+        if(worker->ready && worker->finished)
+            worker->thread=CreateThread(0,0,raster_worker,worker,0,0);
+        if(!worker->thread){
+            stop_worker(worker);
+            /* Two lanes are still useful if the four-lane pool is incomplete. */
+            if(worker_count==2)stop_worker(&workers[--worker_count]);
+            break;
+        }
+        worker_count++;
+    }
+    return worker_count+1;
+}
+int raster_worker_start(void){return raster_start_lanes(2)>1;}
 static int intersects(uint64_t a,uint64_t end_a,uint64_t b,uint64_t end_b){
     return a<end_b && b<end_a;
 }
@@ -97,19 +116,35 @@ static int independent_rows(void){
     return end<=sizeof(ram) && !intersects(begin,end,buffer,ce) && !intersects(begin,end,zbuffer,ze);
 }
 
-enum { MIN_BATCH_PIXELS=8192 };
+enum { MIN_BATCH_PIXELS=8192, WIDE_BATCH_PIXELS=65536 };
 static void flush_rows(void){
     if(!batch_count)return;
-    if(batch_pixels>=MIN_BATCH_PIXELS && dispatch_rows()){
-        run_batch(0,2);
-        if(!__atomic_load_n(&job_done,__ATOMIC_ACQUIRE)){
-            int64_t begin=profile_clock();
-            wait_for_rows();
-            worker_wait_ticks+=profile_clock()-begin;
+    unsigned lanes=1;
+    if(worker_count && batch_pixels>=MIN_BATCH_PIXELS)lanes=2;
+    if(worker_count==MAX_WORKERS && batch_pixels>=WIDE_BATCH_PIXELS)lanes=4;
+    unsigned active=0;
+    for(unsigned i=1;i<lanes;i++){
+        if(dispatch_rows(&workers[i-1],lanes))active|=1u<<i;
+    }
+    for(unsigned i=0;i<lanes;i++){
+        if(!(active&(1u<<i)))run_batch(i,lanes);
+    }
+    int64_t begin=0;
+    for(unsigned i=1;i<lanes;i++){
+        RasterWorker *worker=&workers[i-1];
+        if((active&(1u<<i)) && !__atomic_load_n(&worker->done,__ATOMIC_ACQUIRE)){
+            if(!begin)begin=profile_clock();
+            unsigned previous=trace_stage_enter(TRACE_RASTER_WAIT);
+            wait_for_rows(worker);
+            trace_stage_set(previous);
         }
+    }
+    if(begin)worker_wait_ticks+=profile_clock()-begin;
+    if(active){
         split_triangles+=batch_count;
         split_batches++;
-    }else run_batch(0,1);
+        if(active==14)wide_batches++;
+    }
     batch_count=batch_pixels=0;
 }
 static int draw_target_overlap(U addr,U bytes){

@@ -10,6 +10,9 @@ extern unsigned waveOutReset(void*),waveOutUnprepareHeader(void*,Header*,unsigne
 extern unsigned cart_held_frames(void);
 extern void audio_log(const char*);
 enum {BLOCKS=64, CAPACITY=0x4000};
+extern int QueryPerformanceCounter(int64_t*),QueryPerformanceFrequency(int64_t*);
+static int64_t last_write_tick, counter_hz;
+unsigned max_audio_gap_ms, submitted_audio_us;
 static void *device;
 static Header headers[BLOCKS];
 static int16_t samples[BLOCKS][CAPACITY/2];
@@ -19,6 +22,61 @@ static unsigned target_ms=INITIAL_MS,stable_frames,fade_in,skipped_buffers;
 static unsigned recovery_floor_ms=NORMAL_MS;
 static int previous_frame[2],previous_slope[2],have_previous;
 static unsigned repaired_joins,guard_frames;
+/* Two one-second buckets of submitted audio keep frame pacing independent
+   of the performance log. waveOut counts the whole buffer currently playing. */
+typedef struct {
+    unsigned current,previous,frames,playing_frames,last_block_ms;
+} OutputTiming;
+static OutputTiming output_timing;
+
+static unsigned guard_ms(unsigned gap_ms,unsigned block_ms){
+    if(gap_ms>=MAX_MS)return MAX_MS;
+    /* Reserve two delivery intervals, rounded up, plus the playing buffer. */
+    unsigned need=2*(gap_ms+1)+block_ms;
+    return need<40?40:need>MAX_MS?MAX_MS:need;
+}
+static unsigned elapsed_ms(int64_t now){
+    int64_t ticks=now-last_write_tick;
+    if(ticks<=0)return 0;
+    uint64_t delta=(uint64_t)ticks,hz=(uint64_t)counter_hz;
+    uint64_t seconds=delta/hz;
+    if(seconds>=UINT32_MAX/1000u)return UINT32_MAX;
+    return (unsigned)(seconds*1000+(delta%hz)*1000/hz);
+}
+static void record_write(unsigned frames,unsigned rate){
+    int64_t now;
+    if(counter_hz && QueryPerformanceCounter(&now)){
+        if(output_timing.frames>=rate){
+            output_timing.previous=output_timing.current;
+            output_timing.current=0;
+            output_timing.frames-=rate;
+        }
+        unsigned block_ms=(frames*1000+rate-1)/rate;
+        if(last_write_tick){
+            unsigned gap=elapsed_ms(now);
+            if(gap>max_audio_gap_ms)max_audio_gap_ms=gap;
+            unsigned need=guard_ms(gap,block_ms);
+            if(need>output_timing.current)output_timing.current=need;
+        }
+        output_timing.frames+=frames;
+        if(priming)output_timing.playing_frames=0;
+        else if(output_timing.playing_frames<rate)output_timing.playing_frames+=frames;
+        output_timing.last_block_ms=block_ms;
+        last_write_tick=now;
+    }
+    submitted_audio_us+=(unsigned)((uint64_t)frames*1000000/rate);
+}
+/* Fall back to the original guard during startup/rebuffering or if the
+   timing clock is unavailable. Include an ongoing delay before the next write. */
+unsigned audio_video_reserve_ms(void){
+    if(!device || priming || !last_write_tick || output_timing.playing_frames<device_rate/2)return 0;
+    int64_t now;
+    if(!QueryPerformanceCounter(&now))return 0;
+    unsigned reserve=guard_ms(elapsed_ms(now),output_timing.last_block_ms);
+    if(output_timing.current>reserve)reserve=output_timing.current;
+    if(output_timing.previous>reserve)reserve=output_timing.previous;
+    return reserve;
+}
 static int magnitude(int x){return x<0?-x:x;}
 
 /* Check only DMA boundaries. Leave normal slopes and nearby transients intact. */
@@ -86,6 +144,8 @@ void audio_submit(const unsigned char *p,unsigned bytes,unsigned rate){
     if(!device){
         WaveFormat format={1,2,rate,rate*4,4,16,0};
         if(waveOutOpen(&device,~0u,&format,0,0,0)){device=0;failed_rate=rate;audio_log("Stereo device open failed\r\n");return;}
+        output_timing=(OutputTiming){0};last_write_tick=0;counter_hz=0;
+        QueryPerformanceFrequency(&counter_hz);
         device_rate=rate;target_ms=INITIAL_MS;recovery_floor_ms=NORMAL_MS;guard_frames=rate*12;stable_frames=0;have_previous=0;fade_in=rate/300;priming=waveOutPause(device)==0;audio_log("Stereo device opened\r\n");
     }
     int queued=audio_buffer_ms();
@@ -137,6 +197,7 @@ void audio_submit(const unsigned char *p,unsigned bytes,unsigned rate){
     if(waveOutPrepareHeader(device,h,sizeof(*h)) || waveOutWrite(device,h,sizeof(*h))){
         audio_log("Stereo buffer submission failed\r\n");failed_rate=rate;audio_close();return;
     }
+    record_write(frames,rate);
     slot=(slot+1)%BLOCKS;
     if(priming && (audio_buffer_ms()>=(int)audio_target_ms()-9 || (headers[slot].flags&16))){
         if(waveOutRestart(device)){failed_rate=rate;audio_log("Stereo device restart failed\r\n");audio_close();}

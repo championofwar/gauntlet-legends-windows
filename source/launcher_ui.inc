@@ -5,9 +5,12 @@ extern LP SendMessageW(H,D,WP,LP);
 extern int IsDialogMessageW(H,Msg*),GetSystemMetrics(int),KillTimer(H,WP);
 enum { UI_W=736,UI_H=656,HERO_W=736,HERO_H=178,PLAY=101,BROWSE,CONTROLS,BACKUP,RESTORE,SETTING=110 };
 typedef struct {D type,id,item,action,state;H window,dc;Rect bounds;WP data;} DrawItem;
-static D hero_pixels[HERO_W*HERO_H];
-static int hero_ready,ui_scale=1000,ui_done,ui_play;
-static H fonts[4],fields[14];
+extern const D launcher_header_pixels[HERO_W*HERO_H];
+static D external_header[HERO_W*HERO_H];
+static const D *hero_pixels=launcher_header_pixels;
+static int ui_scale=1000,ui_done,ui_play;
+enum { FIELD_MESSAGES=14, FIELD_COUNT=15 };
+static H fonts[4],fields[FIELD_COUNT];
 static int unit(int value){return value*ui_scale/1000;}
 static Rect box(int x,int y,int w,int h){return (Rect){unit(x),unit(y),unit(x+w),unit(y+h)};}
 static D rgb(unsigned v){return ((v&255)<<16)|(v&0xff00)|(v>>16);}
@@ -19,13 +22,18 @@ static void label(H dc,Rect r,W text,int font,unsigned color,D flags){
     H old=SelectObject(dc,fonts[font]);SetBkMode(dc,1);SetTextColor(dc,rgb(color));
     DrawTextW(dc,text,-1,&r,flags|0x820);SelectObject(dc,old);
 }
-static void read_art(void){
-    static uint16_t file[32768];if(!sibling_path(file,TXT("Launcher-art.bgr")))return;
-    H f=CreateFileW(file,0x80000000,1,0,3,0x80,0);if(f==(H)(intptr_t)-1)return;
-    D got=0;hero_ready=ReadFile(f,hero_pixels,sizeof hero_pixels,&got,0)&&got==sizeof hero_pixels;CloseHandle(f);
+static const D *art_pixels(W name,D *external,D bytes,const D *built_in){
+    static uint16_t file[32768];
+    if(!sibling_path(file,name))return built_in;
+    H f=CreateFileW(file,0x80000000,1,0,3,0x80,0);
+    if(f==(H)(intptr_t)-1)return built_in;
+    D got=0;
+    int complete=ReadFile(f,external,bytes,&got,0) && got==bytes;
+    CloseHandle(f);
+    return complete?external:built_in;
 }
-static const W labels[]={TXT("Frame scale (original)"),TXT("Anti-aliasing"),TXT("Upscale filter (original)"),TXT("Display mode"),TXT("Window resolution"),TXT("World resolution"),TXT("Anisotropic filtering (HD)"),TXT("HUD size"),TXT("HUD position"),TXT("Brightness"),TXT("Gamma"),TXT("Performance overlay"),TXT("Music volume"),TXT("Effects volume")};
-static const W options[14][5]={
+static const W labels[]={TXT("Frame scale (original)"),TXT("Anti-aliasing"),TXT("Upscale filter (original)"),TXT("Display mode"),TXT("Window resolution"),TXT("World resolution"),TXT("Anisotropic filtering (HD)"),TXT("HUD size"),TXT("HUD position"),TXT("Brightness"),TXT("Gamma"),TXT("Performance overlay"),TXT("Music volume"),TXT("Effects volume"),TXT("Popup text size")};
+static const W options[FIELD_COUNT][5]={
 {TXT("Original"),TXT("2x"),TXT("3x")},
 {TXT("Off"),TXT("FXAA")},
 {TXT("Original"),TXT("Bilinear")},
@@ -33,12 +41,12 @@ static const W options[14][5]={
 {TXT("Auto")},
 {TXT("Original"),TXT("720p"),TXT("1080p"),TXT("1440p"),TXT("2160p")},
 {TXT("Off"),TXT("4x"),TXT("8x"),TXT("16x")},
-{TXT("75%"),TXT("85%"),TXT("100%")},
+{TXT("75%"),TXT("85%"),TXT("100%"),TXT("125%"),TXT("150%")},
 {TXT("Left"),TXT("Centre"),TXT("Right")},
 {TXT("80%"),TXT("90%"),TXT("100%"),TXT("110%"),TXT("120%")},
-{TXT("0.8"),TXT("0.9"),TXT("1.0"),TXT("1.1"),TXT("1.2")},{TXT("Off"),TXT("On")},{TXT("Mute"),TXT("25%"),TXT("50%"),TXT("75%"),TXT("100%")},{TXT("Mute"),TXT("25%"),TXT("50%"),TXT("75%"),TXT("100%")}};
-static const int counts[]={3,2,2,2,SCREEN_COUNT,5,4,3,3,5,5,2,5,5};
-static const int field_x[]={26,255,484,26,255,484,26,255,484,26,255,484,26,255},field_y[]={239,239,239,293,293,293,347,347,347,401,401,401,455,455},field_w[]={214,214,226,214,214,226,214,214,226,214,214,226,214,214};
+{TXT("0.8"),TXT("0.9"),TXT("1.0"),TXT("1.1"),TXT("1.2")},{TXT("Off"),TXT("On")},{TXT("Mute"),TXT("25%"),TXT("50%"),TXT("75%"),TXT("100%")},{TXT("Mute"),TXT("25%"),TXT("50%"),TXT("75%"),TXT("100%")},{TXT("100%"),TXT("125%"),TXT("150%")}};
+static const int counts[]={3,2,2,2,SCREEN_COUNT,5,4,5,3,5,5,2,5,5,3};
+static const int field_x[]={26,255,484,26,255,484,26,255,484,26,255,484,26,255,26},field_y[]={239,239,239,293,293,293,347,347,347,401,401,401,455,455,455},field_w[]={214,214,226,214,214,226,214,214,226,214,214,226,214,214,214};
 static H child(H win,W type,W text,D style,int x,int y,int w,int h,int id){
     H c=CreateWindowExW(0,type,text,style|0x50010000,unit(x),unit(y),unit(w),unit(h),win,(H)(uintptr_t)id,GetModuleHandleW(0),0);
     if(c)SendMessageW(c,0x30,(WP)fonts[0],1);
@@ -50,16 +58,18 @@ static const W page_names[]={TXT("Game"),TXT("Graphics"),TXT("Controls"),TXT("Au
 static int launcher_page;
 static unsigned char key_down[KEY_COUNT];
 extern H GetDlgItem(H,int);
-static int field_top(int i,int live){return live?field_y[i]:i>=12?286:field_y[i]+36;}
+static int graphics_field(int i){return i<12 || i==FIELD_MESSAGES;}
+static int field_preference(int i){return i==FIELD_MESSAGES?19:4+i;}
+static int field_top(int i,int live){return live?field_y[i]:graphics_field(i)?field_y[i]+36:286;}
 static int on_page(int id){
     if(id==PLAY || (id>=TAB_FIRST && id<TAB_FIRST+PAGE_COUNT))return 1;
     if(id==CONTROLS || id==KEY_RESET || (id>=KEY_FIRST && id<KEY_FIRST+KEY_COUNT))return launcher_page==PAGE_CONTROLS;
-    if(id>=SETTING && id<SETTING+14)return launcher_page==(id<SETTING+12?PAGE_GRAPHICS:PAGE_AUDIO);
+    if(id>=SETTING && id<SETTING+FIELD_COUNT)return launcher_page==(graphics_field(id-SETTING)?PAGE_GRAPHICS:PAGE_AUDIO);
     return launcher_page==PAGE_GAME;
 }
 static void page_controls(H win,int visible){
     for(int id=PLAY;id<=RESTORE;id++)ShowWindow(GetDlgItem(win,id),visible && on_page(id));
-    for(int i=0;i<14;i++)ShowWindow(fields[i],visible && on_page(SETTING+i));
+    for(int i=0;i<FIELD_COUNT;i++)ShowWindow(fields[i],visible && on_page(SETTING+i));
     for(int i=0;i<PAGE_COUNT;i++){
         H tab=GetDlgItem(win,TAB_FIRST+i);
         ShowWindow(tab,visible);InvalidateRect(tab,0,0);
@@ -82,13 +92,14 @@ static void assign_key(H win,unsigned index){
         keyboard_map[index]=chosen-1;keyboard_save(win);InvalidateRect(button,0,0);
     }
 }
-static int make_fields(H win,int count_fields){
-    for(int i=0;i<count_fields;i++){
-        H c=fields[i]=child(win,TXT("COMBOBOX"),labels[i],0x00200203,field_x[i],field_top(i,count_fields==12),field_w[i],220,SETTING+i);
+static int make_fields(H win,int live){
+    for(int i=0;i<FIELD_COUNT;i++){
+        if(live && !graphics_field(i))continue;
+        H c=fields[i]=child(win,TXT("COMBOBOX"),labels[i],0x00200203,field_x[i],field_top(i,live),field_w[i],220,SETTING+i);
         if(!c)return 0;
         int count=counts[i];
         for(int j=0;j<count;j++)if(SendMessageW(c,0x143,0,(LP)(i==4?screens[j].label:options[i][j]))<0)return 0;
-        SendMessageW(c,0x14e,prefs[4+i]-(i==0),0);
+        SendMessageW(c,0x14e,prefs[field_preference(i)]-(i==0),0);
     }
     return 1;
 }
@@ -99,7 +110,7 @@ static int make_widgets(H win){
         const KeyboardKey *k=&keyboard_keys[i];
         if(!child(win,TXT("BUTTON"),k->name,11,k->x,k->y,k->w,39,KEY_FIRST+i))return 0;
     }
-    if(!make_fields(win,14) ||
+    if(!make_fields(win,0) ||
        !child(win,TXT("BUTTON"),TXT("Back up Pak"),0,26,382,135,34,BACKUP) ||
        !child(win,TXT("BUTTON"),TXT("Restore Pak"),0,172,382,135,34,RESTORE) ||
        !child(win,TXT("BUTTON"),TXT("Choose ROM"),11,570,265,140,36,BROWSE) ||
@@ -134,15 +145,13 @@ static void paint_title(H dc){
 static void paint_launcher(H win,int live){
     Paint pt;H dc=BeginPaint(win,&pt);Rect client;GetClientRect(win,&client);
     fill(dc,client,0x141a20);fill(dc,box(0,0,UI_W,HERO_H),0x202f38);
-    if(hero_ready){
-        Bitmap b={40,HERO_W,-HERO_H,1,32,0,sizeof hero_pixels};
-        SetStretchBltMode(dc,3);
-        StretchDIBits(dc,0,0,unit(UI_W),unit(HERO_H),0,0,HERO_W,HERO_H,hero_pixels,&b,0,0xcc0020);
-    }
+    Bitmap b={40,HERO_W,-HERO_H,1,32,0,sizeof launcher_header_pixels};
+    SetStretchBltMode(dc,3);
+    StretchDIBits(dc,0,0,unit(UI_W),unit(HERO_H),0,0,HERO_W,HERO_H,hero_pixels,&b,0,0xcc0020);
     paint_title(dc);
     fill(dc,box(0,177,UI_W,1),0x896f48);
     if(live)label(dc,box(26,185,500,28),TXT("Live graphics settings"),1,0xf1e8da,4);
-    for(int i=0;i<(live?12:14);i++)if(live || on_page(SETTING+i))
+    for(int i=0;i<FIELD_COUNT;i++)if(live?graphics_field(i):on_page(SETTING+i))
         label(dc,box(field_x[i],field_top(i,live)-24,field_w[i],23),labels[i],0,0xc6ced2,4);
     if(live){EndPaint(win,&pt);return;}
     if(launcher_page==PAGE_GAME){
@@ -150,6 +159,7 @@ static void paint_launcher(H win,int live){
         label(dc,box(26,267,528,32),path[0]?path:TXT("Choose your USA .z64 file"),0,0xc6ced2,4|0x4000);
         fill(dc,box(26,324,684,1),0x384249);
         label(dc,box(26,343,500,28),TXT("Controller Pak"),1,0xf1e8da,4);
+        label(dc,box(26,426,684,25),current_pak_leaf(),0,0xc6ced2,4);
     }else if(launcher_page==PAGE_CONTROLS){
         label(dc,box(26,236,400,32),TXT("Keyboard mapping"),1,0xf1e8da,4);
         label(dc,box(26,271,680,25),TXT("Select a key to assign its N64 action."),0,0xc6ced2,4);
@@ -216,9 +226,9 @@ static LP launcher_proc(H win,D msg,WP key,LP param){
     if(msg==0x111){
         unsigned id=key&65535,notification=key>>16;
         if(editing){editor_command(win,id,notification);return 0;}
-        if(id>=SETTING && id<SETTING+14 && notification==1){
+        if(id>=SETTING && id<SETTING+FIELD_COUNT && notification==1){
             int i=id-SETTING;LP sel=SendMessageW(fields[i],0x147,0,0);
-            if(sel>=0){prefs[4+i]=(unsigned char)(sel+(i==0));save_graphics();InvalidateRect(win,0,0);}
+            if(sel>=0 && sel<counts[i]){prefs[field_preference(i)]=(unsigned char)(sel+(i==0));save_graphics();InvalidateRect(win,0,0);}
         }else if(notification==0){
             if(id>=TAB_FIRST && id<TAB_FIRST+PAGE_COUNT){
                 launcher_page=id-TAB_FIRST;page_controls(win,1);return 0;
@@ -251,7 +261,7 @@ static LP launcher_proc(H win,D msg,WP key,LP param){
 static int run_launcher(void){
     has_config=sibling_path(config,TXT("Gauntlet-ROM.cfg"));
     if(!has_config || !recall_rom(config))path[0]=0;
-    read_art();
+    hero_pixels=art_pixels(TXT("Launcher-art.bgr"),external_header,sizeof external_header,launcher_header_pixels);
     int sw=GetSystemMetrics(0),sh=GetSystemMetrics(1);
     if(sw>0 && sw<UI_W+30)ui_scale=(sw-30)*1000/UI_W;
     if(sh>0 && sh<unit(UI_H)+90)ui_scale=(sh-90)*1000/UI_H;
@@ -259,7 +269,7 @@ static int run_launcher(void){
     for(int i=0;i<4;i++)fonts[i]=CreateFontW(-unit(i==2?65:i==3?31:i==1?18:15),0,0,0,i>=2?800:i?600:400,0,0,0,1,0,0,5,0,i>=2?TXT("Georgia"):TXT("Segoe UI"));
     Class wc={0};wc.proc=launcher_proc;wc.instance=GetModuleHandleW(0);wc.name=TXT("GauntletLauncher");wc.cursor=LoadCursorW(0,(W)(uintptr_t)32512);
     D style=0x02ca0000;Rect r=box(0,0,UI_W,UI_H);AdjustWindowRect(&r,style,0);
-    H win=RegisterClassW(&wc)?CreateWindowExW(0,wc.name,TXT("Towerbound | Static Recomp Playtest 17"),style,(sw-r.r+r.l)/2,(sh-r.b+r.t)/2,r.r-r.l,r.b-r.t,0,0,wc.instance,0):0;
+    H win=RegisterClassW(&wc)?CreateWindowExW(0,wc.name,TXT("Towerbound | Playtest 19"),style,(sw-r.r+r.l)/2,(sh-r.b+r.t)/2,r.r-r.l,r.b-r.t,0,0,wc.instance,0):0;
     if(!win || !make_widgets(win)){
         MessageBoxW(0,TXT("The launcher window could not be created."),TXT("Gauntlet Launcher"),16);
         if(win)DestroyWindow(win);
@@ -278,11 +288,11 @@ static LP live_proc(H win,D msg,WP key,LP param){
     if(msg==20)return 1;
     if(msg==0x111){
         unsigned id=key&65535;
-        if(id>=SETTING && id<SETTING+12 && key>>16==1){
+        if(id>=SETTING && id<SETTING+FIELD_COUNT && graphics_field(id-SETTING) && key>>16==1){
             int i=id-SETTING;LP selected=SendMessageW(fields[i],0x147,0,0);
             if(selected<0 || selected>=counts[i])return 0;
-            unsigned new_value=selected+(i==0);if(prefs[4+i]==new_value)return 0;
-            prefs[4+i]=new_value;
+            unsigned new_value=selected+(i==0);if(prefs[field_preference(i)]==new_value)return 0;
+            prefs[field_preference(i)]=new_value;
             if(i==3)display_mode(game_window);
             if(i==4 && !prefs[7])resize_window(game_window,prefs[8]);
             update_graphics();save_graphics();InvalidateRect(game_window,0,0);
@@ -301,7 +311,7 @@ static void toggle_live(H owner){
     D style=0x02ca0000;Rect r=box(0,0,UI_W,504);AdjustWindowRect(&r,style,0);
     if(registered)live_window=CreateWindowExW(0,wc.name,TXT("Towerbound | Live graphics settings"),style,
         (GetSystemMetrics(0)-r.r+r.l)/2,(GetSystemMetrics(1)-r.b+r.t)/2,r.r-r.l,r.b-r.t,owner,0,wc.instance,0);
-    if(!live_window || !make_fields(live_window,12) ||
+    if(!live_window || !make_fields(live_window,1) ||
        !child(live_window,TXT("BUTTON"),TXT("Return to game (F1)"),0,478,449,232,36,PLAY)){
         if(live_window)DestroyWindow(live_window);
         MessageBoxW(owner,TXT("Windows could not open live settings."),TXT("Towerbound"),48);return;

@@ -28,6 +28,16 @@ WIN Word audio_write(void *device,const void *header){
 
 /* Map Win32 auto-reset events and joining a worker to real POSIX threads. */
 #include <pthread.h>
+#include <time.h>
+
+WIN int host_counter(int64_t *ticks){
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    *ticks=(int64_t)now.tv_sec*1000000000+now.tv_nsec;
+    return 1;
+}
+WIN int host_frequency(int64_t *ticks){*ticks=1000000000;return 1;}
+unsigned thread_creations_left=~0u;
 typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t cond;
@@ -50,6 +60,8 @@ static void *run_worker(void *handle){
     TestHandle *h=handle;h->entry(h->argument);return 0;
 }
 WIN TestHandle *thread_create(void *sa,Word stack,unsigned (WIN *entry)(void*),void *arg,unsigned flags,unsigned *tid){
+    if(!thread_creations_left)return 0;
+    if(thread_creations_left!=~0u)thread_creations_left--;
     TestHandle *h=calloc(1,sizeof(*h));h->entry=entry;h->argument=arg;h->thread=1;
     if(pthread_create(&h->tid,0,run_worker,h)){free(h);return 0;}
     return h;

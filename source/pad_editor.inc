@@ -3,12 +3,14 @@ typedef struct {D size,flags;} CommonClasses;
 extern int InitCommonControlsEx(const CommonClasses*);
 static H dead_slider;
 static int axis_x,axis_y,raw_x,raw_y;
-static int editing,selected,art_layout=-1;
+static int editing,selected;
 static D held;static int connection;
 static H editor_fields[EDITOR_BACK-DEVICE+1];
 static const W models[]={TXT("Xbox"),TXT("PS4 - DualShock 4"),TXT("PS5 - DualSense")};
 static const W ps_faces[]={TXT("Cross"),TXT("Circle"),TXT("Square"),TXT("Triangle"),TXT("L1"),TXT("R1"),TXT("L2"),TXT("R2"),TXT("Options")};
-static D diagram[480*300];
+extern const D controller_diagrams[3][480*300];
+static D external_diagram[480*300];
+static const D *diagram=controller_diagrams[0];
 typedef struct {short x,y,w,h;} PadRegion;
 static const PadRegion regions[3][NS]={
 #include "pad_regions.inc"
@@ -50,12 +52,7 @@ static void refresh_editor(void){
 }
 static void read_diagram(void){
     static const W files[]={TXT("Pad-0.bgr"),TXT("Pad-1.bgr"),TXT("Pad-2.bgr")};
-    static uint16_t filename[32768];art_layout=-1;
-    if(!sibling_path(filename,files[layout]))return;
-    H f=CreateFileW(filename,0x80000000,1,0,3,0x80,0);
-    if(f==(H)(intptr_t)-1)return;
-    D got=0;if(ReadFile(f,diagram,sizeof diagram,&got,0) && got==sizeof diagram)art_layout=layout;
-    CloseHandle(f);
+    diagram=art_pixels(files[layout],external_diagram,sizeof external_diagram,controller_diagrams[layout]);
 }
 static void main_controls(H win,int show){
     page_controls(win,show);
@@ -87,16 +84,14 @@ static void paint_editor(H win){
     Paint pt;H dc=BeginPaint(win,&pt);Rect client;GetClientRect(win,&client);fill(dc,client,0x141a20);
     label(dc,box(180,8,520,34),TXT("Controller settings"),1,0xffecc6,4);
     label(dc,box(258,46,452,28),TXT("Click a button to assign its game action."),0,0xc6ced2,4);
-    if(art_layout==(int)layout){
-        Bitmap b={40,480,-300,1,32,0,sizeof diagram};SetStretchBltMode(dc,3);
-        StretchDIBits(dc,unit(14),unit(78),unit(480),unit(300),0,0,480,300,diagram,&b,0,0xcc0020);
-        for(int i=0;i<source_count();i++)if(i==selected || (held&(1u<<i))){
-            unsigned color=(held&(1u<<i))?0x82dcca:0xe5b974;
-            PadRegion r=regions[layout][i];int x=14+r.x-2,y=78+r.y-2,w=r.w+4,h=r.h+4;
-            fill(dc,box(x,y,w,2),color);fill(dc,box(x,y+h-2,w,2),color);
-            fill(dc,box(x,y,2,h),color);fill(dc,box(x+w-2,y,2,h),color);
-        }
-    }else label(dc,box(24,130,440,70),TXT("Diagram unavailable. Use the Input list."),0,0xffecc6,4);
+    Bitmap b={40,480,-300,1,32,0,sizeof external_diagram};SetStretchBltMode(dc,3);
+    StretchDIBits(dc,unit(14),unit(78),unit(480),unit(300),0,0,480,300,diagram,&b,0,0xcc0020);
+    for(int i=0;i<source_count();i++)if(i==selected || (held&(1u<<i))){
+        unsigned color=(held&(1u<<i))?0x82dcca:0xe5b974;
+        PadRegion r=regions[layout][i];int x=14+r.x-2,y=78+r.y-2,w=r.w+4,h=r.h+4;
+        fill(dc,box(x,y,w,2),color);fill(dc,box(x,y+h-2,w,2),color);
+        fill(dc,box(x,y,2,h),color);fill(dc,box(x+w-2,y,2,h),color);
+    }
     label(dc,box(514,89,205,21),TXT("Controller input"),0,0xc6ced2,4);
     label(dc,box(514,156,205,22),TXT("Game action"),0,0xc6ced2,4);
     label(dc,box(20,374,195,22),TXT("Movement stick"),0,0xc6ced2,4);

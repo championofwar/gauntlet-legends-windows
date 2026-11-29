@@ -153,16 +153,32 @@ vec3 renderWorld(vec2 pos){
 
  return result;
 }
+vec3 enlargedPanel(vec2 local,int stripWidth,int firstWidth,int height){
+ float sx=local.x<float(firstWidth)?local.x*104./float(firstWidth):
+          104.+(local.x-float(firstWidth))*312./float(stripWidth-firstWidth);
+ int panel=clamp(int(sx)/104,0,3);
+ int nativeLeft=((opt.pass>>1)-416)/2+104*panel;
+ vec2 source=vec2(float(((opt.pass>>1)-416)/2)+sx,170.+local.y*50./float(height))-.5;
+ source=clamp(source,vec2(nativeLeft,170),vec2(nativeLeft+103,219));
+ ivec2 a=ivec2(source),b=min(a+1,ivec2(nativeLeft+103,219));
+ vec2 weight=clamp((fract(source)-.18)/.64,0.,1.);
+ vec3 upper=mix(rgb(f.native[indexOf(a)]),rgb(f.native[indexOf(ivec2(b.x,a.y))]),weight.x);
+ vec3 lower=mix(rgb(f.native[indexOf(ivec2(a.x,b.y))]),rgb(f.native[indexOf(b)]),weight.x);
+ return mix(upper,lower,weight.y);
+}
 uint modernPixel(ivec2 p){
  vec2 pos=(vec2(p)+.5)*vec2(opt.pass>>1,220)/vec2(size());
  vec3 c=renderWorld(pos);
  int percent=opt.hud&255,anchor=opt.hud>>8;
  if(percent>0 && (percent!=100 || anchor!=1)){
-  int w=416*percent/100,h=50*percent/100,left=((opt.pass>>1)-w)*anchor/2;
+  int w=min(416*percent/100,opt.pass>>1),h=50*percent/100,left=((opt.pass>>1)-w)*anchor/2;
   ivec2 q=ivec2(pos);int top=220-h;
   if(q.y>=top && q.x>=left && q.x<left+w){
-    ivec2 src=ivec2(((opt.pass>>1)-416)/2+(q.x-left)*416/w,170+(q.y-top)*50/h);
-    c=rgb(f.native[indexOf(src)]);
+    if(percent>100)c=enlargedPanel(pos-vec2(left,top),w,104*percent/100,h);
+    else{
+      ivec2 src=ivec2(((opt.pass>>1)-416)/2+(q.x-left)*416/w,170+(q.y-top)*50/h);
+      c=rgb(f.native[indexOf(src)]);
+    }
   }else if(q.y>=170){
     float v=q.y==170?.32:q.y==171?.47:q.y==172?.22:.11;
     c=vec3(v,v+.008,v+.03);

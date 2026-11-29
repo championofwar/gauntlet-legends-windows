@@ -5,6 +5,9 @@
 #define OUTPUT_SOURCE "../source/output.c"
 #endif
 #include OUTPUT_SOURCE
+static int64_t audio_clock=1;
+int QueryPerformanceCounter(int64_t *t){*t=audio_clock;return 1;}
+int QueryPerformanceFrequency(int64_t *t){*t=1000;return 1;}
 static unsigned play_head, paused;
 static unsigned left_in_header;
 static Header *submitted[256];
@@ -33,6 +36,7 @@ int main(void){
     const unsigned rate=22050;
     do{audio_submit(pcm,sizeof pcm,rate);}while(priming);
     unsigned filled=audio_buffer_ms();
+    audio_clock+=230;
     consume(rate*230/1000*4);
     audio_submit(pcm,sizeof pcm,rate);
     printf("Initial queue %u ms, underruns after a 230 ms stall %u\n",filled,audio_dropouts());

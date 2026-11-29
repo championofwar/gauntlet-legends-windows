@@ -27,14 +27,23 @@ extern unsigned audio_join_count(void);
 static unsigned joins_at_sample,largest_paint_gap_ms;
 static int lowest_queue_ms=-1;
 static int64_t last_distinct_paint;
+static void trace_paint_event(int64_t now,unsigned gap);
 static void record_paint(int64_t now){
+    unsigned gap=0;
     if(last_distinct_paint){
-        unsigned gap=(unsigned)((now-last_distinct_paint)*1000/stage_frequency());
+        gap=(unsigned)((now-last_distinct_paint)*1000/stage_frequency());
         if(gap>largest_paint_gap_ms)largest_paint_gap_ms=gap;
     }
-    last_distinct_paint=now;
+    trace_paint_event(now,gap);last_distinct_paint=now;
 }
+extern unsigned max_audio_gap_ms,submitted_audio_us;
+extern unsigned video_hold_enter_ms,video_hold_resume_ms,guest_origin_changes;
 static char *timing_fields(char *p){
+    p=metric(p," audio_write_gap_max_ms=",max_audio_gap_ms);
+    p=metric(p," audio_written_ms=",submitted_audio_us/1000);
+    p=metric(p," hold_below_ms=",video_hold_enter_ms);
+    p=metric(p," resume_at_ms=",video_hold_resume_ms);
+    p=metric(p," world_preset_index=",prefs[9]);
     int queued=audio_buffer_ms();
     if(queued>=0)p=metric(p," queue_ms=",queued);
     if(lowest_queue_ms>=0)p=metric(p," queue_min_ms=",(unsigned)lowest_queue_ms);
@@ -42,7 +51,7 @@ static char *timing_fields(char *p){
     return metric(p," max_paint_gap_ms=",largest_paint_gap_ms);
 }
 static void timing_marker(void){
-    char line[320],*p=line;
+    char line[512],*p=line;
     p=metric(p,"F4 marker scan=",cart_scan_id());
     p=metric(p," origin_changes=",displayed_origins);
     p=metric(p," underruns=",audio_dropouts());
@@ -51,20 +60,22 @@ static void timing_marker(void){
 }
 static void log_perf_sample(void){
     static int64_t since;
-    extern unsigned split_triangles,split_batches;
-    static unsigned previous_split,previous_batches;
-    static unsigned old_src,old_scan,old_gpu,old_paint,old_busy,old_held;
+    extern unsigned split_triangles,split_batches,wide_batches;
+    static unsigned previous_split,previous_batches,previous_wide;
+    static unsigned old_guest,old_src,old_scan,old_gpu,old_paint,old_busy,old_held;
     extern unsigned cart_held_frames(void);
     int64_t now=stage_clock(),dt=now-since,hz=stage_frequency();
     if(since && dt<hz*3)return;
     unsigned held=cart_held_frames();
     extern int64_t display_ticks,worker_wait_ticks,audio_task_ticks;
     if(since){
-        char line[768],*p=line;
+        char line[1024],*p=line;
+        p=metric(p,"perf sample_ms=",dt*1000/hz);
         source_rate=(displayed_origins-old_src)*hz/dt;
         upload_kb=gpu_texture_bytes/1024;
-        p=metric(p,"perf world_h=",cart_output_height());
+        p=metric(p," world_h=",cart_output_height());
         p=metric(p," swaps/s=",source_rate);
+        p=metric(p," guest_swaps/s=",(guest_origin_changes-old_guest)*hz/dt);
         p=metric(p," scans/s=",(observed_frame-old_scan)*hz/dt);
         p=metric(p," gpu_submits/s=",(gpu_submissions-old_gpu)*hz/dt);
         p=metric(p," paints/s=",(paint_count-old_paint)*hz/dt);
@@ -77,15 +88,17 @@ static void log_perf_sample(void){
         p=metric(p," paint_ms/s=",paint_time*1000/dt);
         p=metric(p," held_scans=",held-old_held);
         p=metric(p," split_batches=",split_batches-previous_batches);
+        p=metric(p," four_thread_batches=",wide_batches-previous_wide);
         p=metric(p," split_tris=",split_triangles-previous_split);
         p=metric(p," texture_KiB=",upload_kb);
         p=metric(p," underruns=",audio_dropouts());
         p=timing_fields(p);
         *p++=13;*p++=10;*p=0;startup_note(line);
     }
+    max_audio_gap_ms=0;submitted_audio_us=0;
     lowest_queue_ms=-1;largest_paint_gap_ms=0;joins_at_sample=audio_join_count();
-    previous_split=split_triangles;previous_batches=split_batches;
-    since=now;old_src=displayed_origins;old_scan=observed_frame;old_gpu=gpu_submissions;
+    previous_split=split_triangles;previous_batches=split_batches;previous_wide=wide_batches;
+    since=now;old_guest=guest_origin_changes;old_src=displayed_origins;old_scan=observed_frame;old_gpu=gpu_submissions;
     old_paint=paint_count;old_busy=gpu_deferred;old_held=held;
     display_ticks=worker_wait_ticks=audio_task_ticks=0;
     cpu_time=graphics_time=paint_time=0;

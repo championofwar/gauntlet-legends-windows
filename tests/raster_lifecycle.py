@@ -15,3 +15,15 @@ for i in range(24):
     assert call('raster_worker_start')==1
     call('raster_worker_stop')
 print('Worker creation failure, restart and repeated shutdown passed')
+
+if 'raster_start_lanes' in symbols:
+    allowed=C.c_uint.in_dll(lib,'thread_creations_left')
+    for available,expected in ((0,1),(1,2),(2,2),(3,4)):
+        allowed.value=available
+        assert call('raster_start_lanes',4)==expected
+        call('raster_worker_stop')
+    allowed.value=0xffffffff
+    for limit,expected in ((1,1),(2,2),(3,2),(4,4)):
+        assert call('raster_start_lanes',limit)==expected
+        call('raster_worker_stop')
+    print('Four-lane pool, partial creation failures and thread limits passed')

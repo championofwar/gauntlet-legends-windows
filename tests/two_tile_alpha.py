@@ -26,7 +26,7 @@ def sample(tile,second_alpha,weight,triangle):
     commands.append((0xdf000000,0))
     data=b''.join(pack('>II',a,b) for a,b in commands)
     C.memmove(ram+dl,data,len(data))
-    assert call('draw_list',dl)==1
+    assert call('timed_draw_list' if 'timed_draw_list' in symbols else 'draw_list',dl)==1
     return int.from_bytes(C.string_at(ram+target,2),'big')
 
 C.c_uint32.from_address(symbols['hd_height']).value=1440

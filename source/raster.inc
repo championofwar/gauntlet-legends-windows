@@ -3,7 +3,7 @@ static Tile tiles[8];
 static U triangle_tile,rect_tile;
 static U source,src_width,src_size,tex_base[512],palette[256],prim=~0u,texture_on,zbuffer;
 static int rect[4],rs,rt;
-static U combine,env,geom,light_address,ambient_address,render_mode;
+static U combine,env,geom,light_address,ambient_address,render_mode,fog_alpha;
 static U load_stride[512];
 static unsigned halfword(U p){return p<sizeof(ram)-1?(ram[p]<<8)|ram[p+1]:0;}
 static int signed12(int v){return (v&2048)?v-4096:v;}
@@ -52,8 +52,20 @@ static U blend_rgb(U a,U b,U weight){
     }
     return result;
 }
+#include "combiner.inc"
+static U framebuffer_fade(void){
+    /* The first blender cycle mixes the surface with memory using pixel alpha.
+       The second mixes that result with memory using the fog register's alpha. */
+    const U pixel_over_memory=1u<<22;
+    const U fog_over_memory_2=(1u<<24)|(1u<<20);
+    const U blend_controls=(1u<<14)|(1u<<6); /* FORCE_BL and IM_RD */
+    if(cycle_type==1 && (render_mode&(0xffff0000u|blend_controls))==(pixel_over_memory|fog_over_memory_2|blend_controls))
+        return fog_alpha;
+    return 255;
+}
 static void composite(int x,int y,U c){
-    U alpha=c&255;
+    U alpha=c&255,fade=framebuffer_fade();
+    if(fade!=255)alpha=mul_channel(alpha,fade);
     if(!alpha)return;
     if(alpha<255){
         U p=buffer+2*((U)y*width+x);
@@ -61,12 +73,38 @@ static void composite(int x,int y,U c){
     }
     pixel(x,y,color16(c));
 }
-#include "combiner.inc"
+#include "message_scale.inc"
 static void textured_rect(U delta){
     int pair=uses_tile_pair(rect_tile);
     float dx=(int16_t)(delta>>16)/1024.f,dy=(int16_t)delta/1024.f;
-    for(int y=rect[1];y<rect[3]&&y<480;y++)for(int x=rect[0];x<rect[2]&&(U)x<width;x++){
-        float u=rs/32.f+(x-rect[0])*dx,v=rt/32.f+(y-rect[1])*dy;
+    MessageBox box={rect[0],rect[1],rect[2],rect[3]};
+    float u0=rs/32.f,v0=rt/32.f;
+    const MessageLayout *layout=message_layout(box);
+    if(layout){
+        float original_dx=dx,original_dy=dy;
+        int x0=layout->x+message_offset(box.x0-layout->src.x0,layout->percent);
+        int y0=layout->y+message_offset(box.y0-layout->src.y0,layout->percent);
+        int x1=layout->x+message_offset(box.x1-layout->src.x0,layout->percent);
+        int y1=layout->y+message_offset(box.y1-layout->src.y0,layout->percent);
+        if(x1<=x0 || y1<=y0)return;
+        dx*=((float)(box.x1-box.x0))/(x1-x0);dy*=((float)(box.y1-box.y0))/(y1-y0);
+        if(tiles[rect_tile].fmt==4 && original_dx>0 && original_dy>0 && !pair){
+            int src_w=box.x1-box.x0,src_h=box.y1-box.y0;
+            int last_u=(int)(u0+(src_w-1)*original_dx),last_v=(int)(v0+(src_h-1)*original_dy);
+            for(int y=y0;y<y1;y++){
+                float v=v0+glyph_coordinate((y-y0+.5f)*src_h/(y1-y0)-.5f,src_h)*original_dy;
+                for(int x=x0;x<x1;x++){
+                    float u=u0+glyph_coordinate((x-x0+.5f)*src_w/(x1-x0)-.5f,src_w)*original_dx;
+                    U ink=enlarged_glyph(u,v,last_u,last_v);
+                    composite(x,y,combined_pixel(ink,ink,~0u));
+                }
+            }
+            return;
+        }
+        box=(MessageBox){x0,y0,x1,y1};
+    }
+    for(int y=box.y0;y<box.y1&&y<480;y++)for(int x=box.x0;x<box.x1&&(U)x<width;x++){
+        float u=u0+(x-box.x0)*dx,v=v0+(y-box.y0)*dy;
         U c=texel(rect_tile,(int)u,(int)v);
         U second=pair?texel((rect_tile+1)&7,(int)u,(int)v):c;
         c=combined_pixel(c,second,~0u);
@@ -176,7 +214,8 @@ static void raster_rows(const RasterRows *job,int first,int end,int row_step){
     uint64_t span=2ull*width*220;
     const int early_depth=(geom&1) && (render_mode&16) && width==416 &&
         zbuffer+span<=sizeof(ram) && (buffer+span<=zbuffer || zbuffer+span<=buffer);
-    const int four_pixels=wrapped_ci4 && (direct || shaded || (keyed && key_scale==0xffffff00u))
+    const U fade=framebuffer_fade();
+    const int four_pixels=fade==255 && wrapped_ci4 && (direct || shaded || (keyed && key_scale==0xffffff00u))
         && independent_rows();
     const U *ci_palette=palette+16*tile->pal;
     U tex_start=tex_base[tile->bank];
@@ -282,19 +321,23 @@ static void raster_rows(const RasterRows *job,int first,int end,int row_step){
                 U second=pair?texel((triangle_tile+1)&7,(int)us[lane],(int)ts[lane]):col;
                 col=combined_pixel(col,second,shade);
             }
-            if(!(col&255))continue;
+            U alpha=col&255;
+            if(!alpha)continue;
+            if(fade!=255)alpha=mul_channel(alpha,fade);
+            /* The fog blender controls colour. A covered sample can still update Z
+               when the guest requests it, even when it retains the old colour. */
             if(outside){
                 if((geom&1)&&(render_mode&32))side->depth[si]=(U)z;
-                U alpha=col&255;
+                if(!alpha)continue;
                 if(alpha<255)col=blend_rgb(col,rgba16(side->color[si]),alpha);
                 side->color[si]=color16(col);
                 side->owner[si]=alpha==255?job->owner:0;
                 continue;
             }
             if((geom&1)&&(render_mode&32)){dst[zp]=(U)z>>8;dst[zp+1]=(U)z;}
+            if(!alpha)continue;
             U addr=buffer+2*((U)y*width+x);
             if(addr>sizeof(ram)-2)continue;
-            U alpha=col&255;
             if(alpha<255)col=blend_rgb(col,rgba16(dst[addr]*256u+dst[addr+1]),alpha);
             U packed=color16(col);
             dst[addr]=packed>>8;dst[addr+1]=packed;
@@ -325,7 +368,7 @@ static void raster_sample(Vertex a,Vertex b,Vertex c){
     if(y0<clip_top)y0=clip_top;if(y1>clip_bottom)y1=clip_bottom;
     if(x0>=x1 || y0>=y1)return;
     RasterRows job={a,b,c,side,x0,x1,y0,y1,area,triangle_id};
-    if(worker_thread && (batch_count || independent_rows())){
+    if(worker_count && (batch_count || independent_rows())){
         row_batch[batch_count++]=job;
         batch_pixels+=(x1-x0)*(y1-y0);
         if(batch_count==BATCH_LIMIT)flush_rows();
@@ -335,6 +378,9 @@ static U pack_equation(Equation e){return e.a|(e.b<<8)|(e.c<<16)|((U)e.d<<24);}
 static void hd_capture(Vertex a,Vertex b,Vertex c){
     HdTriangle *h=&hd_triangles[triangle_id%HD_TRIS];
     h->tag=0;
+    /* The HD shader resolves single surfaces. Keep the native composite for
+       a fade, or keep the underlying surface's owner at zero contribution. */
+    if(framebuffer_fade()!=255)return;
     /* The HD shader stores one tile. Retain the native composite for this material. */
     if(texture_on && uses_tile_pair(triangle_tile))return;
     if(width!=416 || buffer==zbuffer || (a.clip[3]==1 && b.clip[3]==1 && c.clip[3]==1))return;
@@ -417,6 +463,7 @@ static void graphics_cmd(U a,U b){
         key_center=(key_center&0xffffffu)|((b&0xff00u)<<16);break;
     case 0xfc:set_combine(a,b);break;
     case 0xfb:env=b;break;
+    case 0xf8:fog_alpha=b&255;break;
     case 0xe2:if((a&0xffff)==0x1c)render_mode=b;break;
     case 0xd9:geom=(geom&(a&0xffffff))|b;break;
     case 0xda:matrix(p,a);break;

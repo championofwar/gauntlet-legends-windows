@@ -1,6 +1,6 @@
-# Rebuilding Towerbound Static Recomp Playtest 17
+# Rebuilding Towerbound Playtest 19
 
-The player needs only the packaged x64 executable, its launcher art and a Gauntlet Legends USA revision 0 .z64. The following instructions are for developers building the executable.
+Players need the Windows x64 executable, a writable folder and their own Gauntlet Legends USA revision 0 cartridge image in `.z64` format. The executable includes the launcher banner and controller diagrams. The steps below rebuild it from source.
 
 ## Dependencies
 
@@ -21,7 +21,19 @@ python3 recomp/generate.py '/path/to/Gauntlet Legends (USA).z64' N64Recomp/build
 python3 build_win.py
 ```
 
-Place TowerboundRecomp.exe beside the four .bgr files supplied in the playtest. Extract it to a different folder from Build 24 to give it its own settings and Controller Pak.
+The build writes `TowerboundRecomp.exe`. The release ships that file as `Gauntlet Legends Windows.exe`. The linker reads the four launcher artwork files in `source/art` when building. Put the Playtest 19 executable in the existing playtest folder to use the same settings and Pak. It selects `Towerbound-Trace-Player1.mpk` if present, or `Gauntlet-Player1.mpk` otherwise. The Game tab shows the selected filename.
+
+## F6 movement capture
+
+During the 12-second F6 capture each sampled picture carries the movement data for that same guest video scan. `p1_xyz32` and `switch_xyz32` use signed coordinates in units of 1/32. Y is vertical. `stick` and `buttons` reflect the mapped input delivered to the game. `nearest_switch` is the slot of the closest loaded switch to the player in 3D. The mouse independently selects the pixels sampled by the visual probe. The switch state and player mask come from its live level record. Unavailable matches carry no substituted coordinates.
+
+To check movement capture, run `tests/platform_probe.py` with the same three arguments as `tests/pe_smoke.py`. It checks signed coordinates, vertical separation, per-scan input and missing data. Playtest 19 adjusts the meeting edge of the two Castle Dungeon lifts. The game handles their height and switch contact. Run `tests/dungeon_plate.py` with the same arguments to reproduce a slow approach after activating the prerequisite switches. Add `--stock` when comparing against the Playtest 18 Platform Trace executable.
+
+## Interface scaling
+
+The popup renderer groups the original three parchment strips and the letters drawn on them. It sizes plain popup runs from the gameplay font independently. The transform fits inside the game's scissor rectangle. The HUD compositor supports 125% and 150% in both the Vulkan shader and the native output path. When space is tight it gives the first player panel its requested size and fits the other three across the remaining width.
+
+The launcher reads earlier graphics configurations and writes version 7 with the new text preference. The live F1 controls use the same preferences. Run `tests/message_layout.c` as a host check with `gcc -O2 -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections -Wl,--gc-sections tests/message_layout.c -o message_layout`, then run `./message_layout`. To rebuild the embedded Vulkan shader after changing `gpu.comp`, run `python3 compile_shader.py` in `source` before running the Windows build.
 
 ## Execution
 
@@ -41,7 +53,7 @@ The tests exercise the actual packaged PE with simulated OS audio and controller
 
 ```sh
 gcc -fPIC -shared -O2 -pthread tests/host_bridge.c -o tests/bridge.so
-python3 tests/pe_smoke.py TowerboundRecomp.exe '/path/to/Game.z64' candidate_frames
+python3 tests/pe_smoke.py "Gauntlet Legends Windows.exe" '/path/to/Game.z64' candidate_frames
 python3 tests/pe_smoke.py '/path/to/Build24/GauntletLauncher.exe' '/path/to/Game.z64' reference_frames
 ```
 
